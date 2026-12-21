@@ -75,13 +75,13 @@ The [CI workflow](https://github.com/AodhanHayter/pi-roam-nix/actions/workflows/
 
 Every platform tests the same manifest. Only after all three platforms pass does the workflow commit a new manifest to `main` and publish a GitHub Release tagged `v<build>`. Tags use the upstream build number because different builds can share a package version. Existing tags are never moved.
 
-GitHub Actions caches the Nix store for CI by platform and package inputs. That cache is not a binary cache for your workstation. To download builds on your own machines, configure Cachix.
+GitHub Actions caches the Nix store for CI by platform and package inputs. That cache is not a binary cache for your workstation. For your workstation, this repository publishes the tested package to [pi-roam-nix on Cachix](https://app.cachix.org/cache/pi-roam-nix).
 
 ## Use a Cachix binary cache
 
 The cache is optional. Without it, Nix builds the package locally. Only enable a cache if you trust its publisher to supply binaries for your machine.
 
-### Publish from GitHub Actions
+### Publish from GitHub Actions (maintainers and forks)
 
 1. In [Cachix](https://app.cachix.org/), create a dedicated cache with Cachix-managed signing. Choose a unique name such as `pi-roam-nix`. A public cache lets anyone download the package. Choose private if you want to restrict downloads.
 2. Create a write token scoped to that cache. In the GitHub repository, go to **Settings → Secrets and variables → Actions**. Add the token as a repository **secret** named `CACHIX_AUTH_TOKEN`. Never put the token in the flake or a GitHub variable.
@@ -92,18 +92,18 @@ To disable the integration, remove `CACHIX_CACHE` from the repository variables.
 
 ### Download cached builds
 
-For a public cache, replace `CACHE_NAME` with the name you chose. On a machine where Cachix can manage your Nix configuration, run:
+To use this repository’s public cache on a machine where Cachix can manage your Nix configuration, run:
 
 ```sh
-nix run nixpkgs#cachix -- use CACHE_NAME
+nix run nixpkgs#cachix -- use pi-roam-nix
 ```
 
-On NixOS, you can instead add these settings to your **system** configuration and rebuild. Copy the complete public signing key from the cache's setup page. For a private cache, also follow the [Cachix instructions for authenticated downloads](https://docs.cachix.org/). Use a read-only token on client machines.
+On NixOS, you can instead add these settings to your **system** configuration and rebuild. You do not need a token for downloads.
 
 ```nix
 nix.settings = {
-  extra-substituters = [ "https://CACHE_NAME.cachix.org" ];
-  extra-trusted-public-keys = [ "CACHE_NAME.cachix.org-1:REPLACE_WITH_PUBLIC_KEY" ];
+  extra-substituters = [ "https://pi-roam-nix.cachix.org" ];
+  extra-trusted-public-keys = [ "pi-roam-nix.cachix.org-1:jqoT84p9fKyJmCEo1u0yYrbjFV+11DOAalopgZ+ZuME=" ];
 };
 ```
 
@@ -116,7 +116,7 @@ services.pi-roam.package = pi-roam.packages.${pkgs.stdenv.hostPlatform.system}.p
 To verify that the cache contains the build for your current platform and checkout, run:
 
 ```sh
-nix path-info --store https://CACHE_NAME.cachix.org "$(nix eval --raw .#pi-roam.outPath)"
+nix path-info --store https://pi-roam-nix.cachix.org "$(nix eval --raw .#pi-roam.outPath)"
 ```
 
 ## Update Pi Roam
