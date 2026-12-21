@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      update:
+        description: Check upstream for a newer stable build
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.select.outputs.build }}
+      updated: ${{ steps.select.outputs.updated }}
+      manifest: ${{ steps.select.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select release
+        id: select
+        env:
+          UPDATE: ${{ github.event_name == 'schedule' || inputs.update == true }}
+        run: |
+          args=()
+          if [[ "$UPDATE" == true ]]; then args+=(--latest); fi
+          python3 scripts/check-release.py "${args[@]}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: github.event_name != 'schedule' || needs.check.outputs.updated == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Apply candidate manifest
+        if: needs.check.outputs.updated == 'true'
+        env:
+          MANIFEST: ${{ needs.check.outputs.manifest }}
+        run: python3 -c 'import os, base64, pathlib; pathlib.Path("sources.json").write_bytes(base64.b64decode(os.environ["MANIFEST"], validate=True))'
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        env:
+          NIX_FIRST_BUILD_UID: 400
+      - name: Cache Nix builds on GitHub
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', '*.nix', 'sources.json') }}
+          save: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      - name: Set up Cachix without automatic uploads
+        if: vars.CACHIX_CACHE != ''
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: ${{ vars.CACHIX_CACHE }}
+          skipPush: true
+          skipAddingSubstituter: ${{ vars.CACHIX_PRIVATE == 'true' }}
+      - run: nix build -L
+      - run: nix flake check -L
+      - if: runner.os == 'Linux'
+        run: ./tests/server.sh
+      - name: Publish the tested Pi Roam package to Cachix
+        if: vars.CACHIX_CACHE != '' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          : "${CACHIX_AUTH_TOKEN:?Set the CACHIX_AUTH_TOKEN repository secret}"
+          cachix push "$CACHIX_CACHE" ./result
+
+  release:
+    needs: [check, build]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: publish-pi-roam
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Commit verified update and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ needs.check.outputs.build }}
+          MANIFEST: ${{ needs.check.outputs.manifest }}
+        run: |
+          if [[ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]]; then
+            echo 'main advanced while testing; skipping this older result.'
+            exit 0
+          fi
+          printf '%s' "$MANIFEST" | base64 --decode > sources.json
+          test "$(jq -r .build sources.json)" = "$BUILD"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git diff --quiet -- sources.json; then
+            git add sources.json
+            git commit -m "Update Pi Roam to build $BUILD"
+            git push origin HEAD:main
+          fi
+          tag="v$BUILD"
+          if ! git rev-parse --verify -q "refs/tags/$tag"; then
+            git tag -a "$tag" -m "Pi Roam build $BUILD"
+            git push origin "refs/tags/$tag"
+          fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag --title "Pi Roam build $BUILD" \
+              --notes "Run with \`nix run github:$GITHUB_REPOSITORY/$tag\`. Tested on x86_64-linux, aarch64-linux and aarch64-darwin."
+          fi
